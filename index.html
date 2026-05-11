@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    
+    <!-- Configurações PWA para aparecer App Nativo -->
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#f97316">
+    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/3081/3081840.png">
+    
+    <title>Estoque da Casa</title>
+    
+    <!-- Bibliotecas externas -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+        body { 
+            font-family: 'Inter', sans-serif; 
+            -webkit-tap-highlight-color: transparent;
+            overscroll-behavior-y: contain;
+            padding-top: env(safe-area-inset-top);
+        }
+        .active-scale:active { transform: scale(0.96); }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .category-card { transition: all 0.2s ease; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // Componente utilitário para renderizar ícones Lucide
+        const Icon = ({ name, size = 20, className = "" }) => {
+            useEffect(() => {
+                if (window.lucide) window.lucide.createIcons();
+            }, [name]);
+            return <i data-lucide={name} className={className} style={{ width: size, height: size }}></i>;
+        };
+
+        const App = () => {
+            const [categories, setCategories] = useState([]);
+            const [currentCategoryId, setCurrentCategoryId] = useState(null);
+            const [isLoaded, setIsLoaded] = useState(false);
+            const [isAdding, setIsAdding] = useState(false);
+            const [searchTerm, setSearchTerm] = useState('');
+            const [showBackup, setShowBackup] = useState(false);
+            const [backupText, setBackupText] = useState('');
+            
+            const [newItem, setNewItem] = useState({ 
+                name: '', 
+                weight: '', 
+                protein: '', 
+                expiryDate: '' 
+            });
+
+            // Carregar dados iniciais
+            useEffect(() => {
+                const saved = localStorage.getItem('estoque-casa-v3');
+                if (saved) {
+                    try { setCategories(JSON.parse(saved)); } catch (e) { setCategories([]); }
+                }
+                setIsLoaded(true);
+            }, []);
+
+            // Salvar sempre que houver mudanças
+            useEffect(() => {
+                if (isLoaded) {
+                    localStorage.setItem('estoque-casa-v3', JSON.stringify(categories));
+                    if (window.lucide) window.lucide.createIcons();
+                }
+            }, [categories, isLoaded]);
+
+            const currentCategory = categories.find(c => c.id === currentCategoryId);
+            
+            const checkExpiryStatus = (date) => {
+                if (!date) return 'normal';
+                const expiry = new Date(date);
+                const today = new Date();
+                today.setHours(0,0,0,0);
+                if (expiry < today) return 'expired';
+                const diffTime = Math.abs(expiry - today);
+                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+                return diffDays <= 7 ? 'warning' : 'normal';
+            };
+
+            const sortedItems = useMemo(() => {
+                if (!currentCategory) return [];
+                let items = [...currentCategory.items].filter(i => 
+                    i.name.toLowerCase().includes(searchTerm.toLowerCase())
+                );
+                return items.sort((a, b) => {
+                    if (a.expiryDate && !b.expiryDate) return -1;
+                    if (!a.expiryDate && b.expiryDate) return 1;
+                    if (a.expiryDate && b.expiryDate) return new Date(a.expiryDate) - new Date(b.expiryDate);
+                    return b.id - a.id;
+                });
+            }, [currentCategory, searchTerm]);
+
+            const addCategory = (name) => {
+                if (!name) return;
+                setCategories([...categories, {
+                    id: Date.now(),
+                    name: name,
+                    items: [],
+                    lastUpdated: new Date().toISOString()
+                }]);
+                setIsAdding(false);
+                setNewItem({ name: '', weight: '', protein: '', expiryDate: '' });
+            };
+
+            const removeCategory = (id, e) => {
+                e.stopPropagation();
+                if (confirm('Deseja excluir permanentemente esta categoria e todos os itens?')) {
+                    setCategories(categories.filter(c => c.id !== id));
+                }
+            };
+
+            const addItem = (e) => {
+                e.preventDefault();
+                if (!newItem.name || !currentCategoryId) return;
+                setCategories(categories.map(cat => {
+                    if (cat.id === currentCategoryId) {
+                        return {
+                            ...cat,
+                            items: [{
+                                id: Date.now(),
+                                name: newItem.name,
+                                weight: Number(newItem.weight) || 0,
+                                protein: newItem.protein ? Number(newItem.protein) : null,
+                                expiryDate: newItem.expiryDate || null
+                            }, ...cat.items]
+                        };
+                    }
+                    return cat;
+                }));
+                setNewItem({ name: '', weight: '', protein: '', expiryDate: '' });
+                setIsAdding(false);
+            };
+
+            const updateItemWeight = (itemId, delta) => {
+                setCategories(categories.map(cat => {
+                    if (cat.id === currentCategoryId) {
+                        return {
+                            ...cat,
+                            items: cat.items.map(item => item.id === itemId ? 
+                                { ...item, weight: Math.max(0, item.weight + delta) } : item)
+                        };
+                    }
+                    return cat;
+                }));
+            };
+
+            const removeItem = (itemId) => {
+                if (!confirm('Remover produto?')) return;
+                setCategories(categories.map(cat => {
+                    if (cat.id === currentCategoryId) {
+                        return { ...cat, items: cat.items.filter(i => i.id !== itemId) };
+                    }
+                    return cat;
+                }));
+            };
+
+            const renderHome = () => (
+                <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+                    <header className="flex justify-between items-center mb-8 pt-4">
+                        <div>
+                            <h1 className="text-3xl font-black tracking-tight">Estoque da <span className="text-orange-500">Casa</span></h1>
+                            <p className="text-gray-400 text-sm font-medium">Categorias</p>
+                        </div>
+                        <div className="flex gap-2">
+                            <button onClick={() => { setBackupText(JSON.stringify(categories, null, 2)); setShowBackup(true); }} className="p-3 bg-white border rounded-full active-scale shadow-sm text-gray-500"><Icon name="save" size={20}/></button>
+                            <button onClick={() => setIsAdding(true)} className="bg-orange-500 text-white p-3 rounded-full shadow-lg active-scale"><Icon name="plus" size={24}/></button>
+                        </div>
+                    </header>
+
+                    <div className="grid grid-cols-2 gap-4">
+                        {categories.map(cat => (
+                            <div 
+                                key={cat.id} 
+                                onClick={() => { setCurrentCategoryId(cat.id); setIsAdding(false); setSearchTerm(''); }}
+                                className="bg-white border p-5 rounded-3xl shadow-sm active-scale flex flex-col justify-between aspect-square relative overflow-hidden group category-card"
+                            >
+                                <div className="z-10">
+                                    <div className="flex justify-between items-start mb-4">
+                                        <div className="bg-orange-100 text-orange-600 w-10 h-10 rounded-2xl flex items-center justify-center">
+                                            <Icon name="folder" size={20} />
+                                        </div>
+                                        <button 
+                                            onClick={(e) => removeCategory(cat.id, e)} 
+                                            className="bg-white/90 border border-gray-100 p-2 rounded-xl text-gray-300 hover:text-red-500 shadow-sm transition-colors"
+                                        >
+                                            <Icon name="trash-2" size={16} />
+                                        </button>
+                                    </div>
+                                    <h3 className="font-black text-gray-800 text-lg leading-tight break-words">{cat.name}</h3>
+                                    <p className="text-[10px] font-bold text-gray-400 uppercase mt-1">{cat.items.length} itens</p>
+                                </div>
+                                <div className="z-10 text-xl font-black text-orange-500">
+                                    {cat.items.reduce((acc, i) => acc + i.weight, 0)}g
+                                </div>
+                                <div className="absolute -right-4 -bottom-4 text-gray-50 pointer-events-none">
+                                    <Icon name="folder" size={100} />
+                                </div>
+                            </div>
+                        ))}
+                        {categories.length === 0 && <div className="col-span-2 py-20 text-center border-2 border-dashed rounded-3xl text-gray-300 font-medium">Toque no + para começar.</div>}
+                    </div>
+                </div>
+            );
+
+            const renderDetail = () => (
+                <div className="animate-in fade-in slide-in-from-right-4 duration-300">
+                    <header className="flex items-center gap-4 mb-6 pt-4">
+                        <button onClick={() => setCurrentCategoryId(null)} className="p-3 bg-white border rounded-full active-scale shadow-sm"><Icon name="chevron-left" size={24} /></button>
+                        <div className="flex-1 min-w-0">
+                            <h1 className="text-2xl font-black truncate leading-none">{currentCategory.name}</h1>
+                            <p className="text-[10px] font-bold text-orange-500 uppercase mt-1">Produtos no estoque</p>
+                        </div>
+                        <button onClick={() => setIsAdding(true)} className="bg-orange-500 text-white p-3 rounded-full shadow-lg active-scale"><Icon name="plus" size={24} /></button>
+                    </header>
+
+                    <div className="space-y-4 mb-6">
+                        <div className="relative">
+                            <Icon name="search" size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
+                            <input className="w-full pl-12 pr-4 py-4 bg-white border rounded-2xl outline-none" placeholder="Procurar produtos..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} />
+                        </div>
+                    </div>
+
+                    <div className="space-y-3 pb-20">
+                        {sortedItems.map(item => {
+                            const expiryStatus = checkExpiryStatus(item.expiryDate);
+                            return (
+                                <div key={item.id} className="bg-white border rounded-3xl p-5 shadow-sm active-scale">
+                                    <div className="flex justify-between items-start mb-3">
+                                        <div className="flex-1 min-w-0">
+                                            <h3 className="font-bold text-gray-900 text-lg truncate leading-tight">{item.name}</h3>
+                                            <div className="flex flex-wrap gap-2 mt-1">
+                                                {item.protein && <span className="bg-blue-50 text-blue-600 px-2 py-0.5 rounded-lg text-[9px] font-black uppercase">Proteína: {item.protein}g</span>}
+                                                {item.expiryDate && (
+                                                    <span className={`px-2 py-0.5 rounded-lg text-[9px] font-black uppercase ${
+                                                        expiryStatus === 'expired' ? 'bg-red-100 text-red-600' : 
+                                                        expiryStatus === 'warning' ? 'bg-orange-100 text-orange-600' : 'bg-green-50 text-green-600'
+                                                    }`}>
+                                                        Val: {new Date(item.expiryDate).toLocaleDateString('pt-BR')}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <button onClick={() => removeItem(item.id)} className="text-gray-300 hover:text-red-500 p-2"><Icon name="trash-2" size={18} /></button>
+                                    </div>
+                                    
+                                    <div className="flex items-center justify-between mt-2">
+                                        <div className="flex items-center gap-1 bg-gray-50 p-1 rounded-2xl border">
+                                            <button onClick={() => updateItemWeight(item.id, -50)} className="w-10 h-10 rounded-xl bg-white border flex items-center justify-center text-[10px] font-black active:bg-gray-100">-50</button>
+                                            <button onClick={() => updateItemWeight(item.id, -10)} className="w-10 h-10 rounded-xl bg-white border flex items-center justify-center active:bg-gray-100"><Icon name="minus" size={16}/></button>
+                                            <button onClick={() => updateItemWeight(item.id, 10)} className="w-10 h-10 rounded-xl bg-white border flex items-center justify-center active:bg-gray-100"><Icon name="plus" size={16}/></button>
+                                            <button onClick={() => updateItemWeight(item.id, 50)} className="w-10 h-10 rounded-xl bg-white border flex items-center justify-center text-[10px] font-black active:bg-gray-100">+50</button>
+                                        </div>
+                                        <span className="text-2xl font-black text-gray-900 tracking-tighter">{item.weight}g</span>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="max-w-xl mx-auto p-5 pb-24 min-h-screen">
+                    {!currentCategoryId ? renderHome() : renderDetail()}
+
+                    {isAdding && (
+                        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+                            <div className="bg-white rounded-3xl w-full max-w-sm p-6 shadow-2xl animate-in zoom-in-95">
+                                <h2 className="font-black text-xl mb-6">
+                                    {!currentCategoryId ? 'Nova Categoria' : 'Adicionar Produto'}
+                                </h2>
+                                <form onSubmit={(e) => {
+                                    e.preventDefault();
+                                    if (!currentCategoryId) addCategory(newItem.name); else addItem(e);
+                                }}>
+                                    <div className="space-y-3">
+                                        <div>
+                                            <label className="text-[10px] font-black text-gray-400 uppercase ml-1">Descrição</label>
+                                            <input autoFocus placeholder="Ex: Arroz, Whey..." className="w-full p-4 bg-gray-50 border rounded-2xl outline-none focus:border-orange-500" value={newItem.name} onChange={e => setNewItem({...newItem, name: e.target.value})} required />
+                                        </div>
+                                        {currentCategoryId && (
+                                            <>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <div>
+                                                        <label className="text-[10px] font-black text-gray-400 uppercase ml-1">Peso (g)</label>
+                                                        <input type="number" inputMode="numeric" placeholder="0" className="w-full p-3 bg-gray-50 border rounded-xl outline-none" value={newItem.weight} onChange={e => setNewItem({...newItem, weight: e.target.value})} />
+                                                    </div>
+                                                    <div>
+                                                        <label className="text-[10px] font-black text-gray-400 uppercase ml-1">Prot. (g)</label>
+                                                        <input type="number" inputMode="numeric" placeholder="0" className="w-full p-3 bg-gray-50 border rounded-xl outline-none" value={newItem.protein} onChange={e => setNewItem({...newItem, protein: e.target.value})} />
+                                                    </div>
+                                                </div>
+                                                <div>
+                                                    <label className="text-[10px] font-black text-gray-400 uppercase ml-1">Validade</label>
+                                                    <input type="date" className="w-full p-3 bg-gray-50 border rounded-xl outline-none" value={newItem.expiryDate} onChange={e => setNewItem({...newItem, expiryDate: e.target.value})} />
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                    <div className="flex gap-2 mt-8">
+                                        <button type="button" onClick={() => setIsAdding(false)} className="flex-1 bg-gray-100 py-4 rounded-2xl font-bold active-scale">Sair</button>
+                                        <button type="submit" className="flex-1 bg-orange-500 text-white py-4 rounded-2xl font-bold shadow-lg active-scale">Salvar</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+
+                    {showBackup && (
+                        <div className="fixed inset-0 bg-black/80 z-[60] flex items-center justify-center p-4">
+                            <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl">
+                                <h2 className="font-black text-xl mb-4">Exportar Dados</h2>
+                                <textarea readOnly className="w-full h-48 bg-gray-50 border rounded-2xl p-4 text-[10px] font-mono mb-6" value={backupText} />
+                                <button onClick={() => setShowBackup(false)} className="w-full bg-gray-900 text-white py-4 rounded-2xl font-bold active-scale">Fechar</button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
